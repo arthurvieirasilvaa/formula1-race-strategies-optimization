@@ -32,8 +32,8 @@ def build_race_dataset(race_data):
     df['tyre_age'] = df['tyre_age_at_start'] + df['lap_number'] - df['lap_start']
 
     # Convertendo as colunas das datas para datetime UTC:
-    df_weather['date'] = pd.to_datetime(df_weather['date'], utc=True)
-    df['date_start'] = pd.to_datetime(df['date_start'], utc=True)
+    df_weather['date'] = pd.to_datetime(df_weather['date'], utc=True, format='ISO8601')
+    df['date_start'] = pd.to_datetime(df['date_start'], utc=True, format='ISO8601')
 
     # Criando as colunas que irão representar as condições climáticas:
     df['rainfall'] = pd.NA
@@ -51,12 +51,16 @@ def build_race_dataset(race_data):
             df.loc[i, 'rainfall'] = lap_weather['rainfall'].max()
             df.loc[i, 'track_temperature'] = lap_weather['track_temperature'].mean()
 
-    # Retorna o DataFrame apenas com as colunas que serão utilizadas
-    return df[['driver_number', 'full_name', 'lap_number', 'date_start', 'lap_duration', 
-            'lap_start', 'lap_end', 'compound', 'tyre_age_at_start', 'tyre_age', 
-            'rainfall', 'track_temperature']]
+    # Filtra apenas as voltas que não são de saída do pit stop:
+    df = df[~df['is_pit_out_lap'].fillna(False)]
 
-def build_lap_reference(race_dataset):
+    # Retorna o DataFrame apenas com as colunas que serão utilizadas
+    return df[['driver_number', 'full_name', 'date_start', 'is_pit_out_lap',
+               'lap_duration', 'lap_number', 'lap_start', 'lap_end',
+               'compound', 'tyre_age_at_start', 'tyre_age', 'rainfall', 
+               'track_temperature']]
+
+def build_lap_reference_dataset(race_dataset):
     df = race_dataset.copy()
 
     df = df.dropna(subset=['compound', 'tyre_age', 'lap_duration'])
@@ -65,10 +69,71 @@ def build_lap_reference(race_dataset):
 
     # Cria uma referência das voltas, calculando a mediana da duração da e a
     # quantidade de valores de cada volta para cada combinação de composto de 
-    # pneus e idade dos pneus:
-    lap_reference = race_dataset.groupby(['compound', 'tyre_age']).agg(
+    # pneus, idade dos pneus e condição de chuva:
+    lap_reference = df.groupby(['compound', 'tyre_age', 'rainfall']).agg(
         median_lap_time=('lap_duration', 'median'),
         size=('lap_duration', 'count')
     ).reset_index()
 
     return lap_reference
+
+def build_pit_reference_dataset(df_pit):
+    #  Verifica se o DataFrame está vazio:
+    if df_pit.empty:
+        return pd.DataFrame()
+
+    # Cria uma referência dos pit stops, calculando a mediana da duração no
+    # pit lane, no pit stop e a quantidade de valores de cada pit stop para 
+    # cada piloto:
+    return df_pit.groupby('driver_number').agg(
+        median_lane_duration=('lane_duration', 'median'),
+        median_stop_duration=('stop_duration', 'median'),
+        pit_stop_count=('lap_number', 'count')
+    ).reset_index()
+
+
+def filter_nonstandard_laps(race_dataset, df_race_control):
+    df = race_dataset.copy()
+    race_control = df_race_control.copy()
+
+    #  Verifica se o DataFrame está vazio:
+    if race_control.empty:
+        return df
+
+    # Bandeira Amarela:
+    yellow_flag = race_control[(race_control['category'] == 'Flag') & 
+                                  (race_control['flag'].isin(['YELLOW', 'DOUBLE YELLOW']))
+                                  ]
+
+    # Safety Car:
+    safety_car = race_control[race_control['category'] == 'SafetyCar']
+
+    # Concatena Bandeira Amarela e Safety Car:
+    nonstandard_laps = pd.concat([yellow_flag, safety_car], ignore_index=True)
+
+    # Filtra apenas eventos considerados a uma volta e remove duplicatas:
+    nonstandard_laps = nonstandard_laps[
+        nonstandard_laps['lap_number'].notna()
+        ][['driver_number', 'lap_number', 'scope']].drop_duplicates()
+
+    # Eventos com scope Track e Sector relacionam-se com todos os pilotos:
+    global_laps = nonstandard_laps[
+        nonstandard_laps['scope'].isin(['Track', 'Sector'])
+        ]['lap_number'].unique()
+
+    # Eventos com scope Driver relacionam-sem com apenas um piloto:
+    driver_laps = nonstandard_laps[
+        nonstandard_laps['scope'] == 'Driver'
+        ][['driver_number', 'lap_number']].drop_duplicates()
+
+    # Remove as voltas relacionadas a eventos com scope Track:
+    df = df[~df['lap_number'].isin(global_laps)]
+
+    # Remove as voltas relacionadas a eventos com scope Driver:
+    df = df.merge(driver_laps.assign(affected=True), 
+                  on=['driver_number', 'lap_number'], 
+                  how='left'
+                  )
+    df = df[df['affected'].isna()].drop(columns='affected')
+
+    return df
