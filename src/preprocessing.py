@@ -5,6 +5,7 @@ def build_race_dataset(race_data):
     df_laps = race_data["df_laps"].copy()
     df_stints = race_data["df_stints"].copy()
     df_weather = race_data["df_weather"].copy()
+    df_pit = race_data["df_pit"].copy()
 
     # Fazendo o merge do DataFrame das voltas com o dos pilotos:
     df = df_laps.merge(df_drivers, on=['driver_number'], how='left')
@@ -51,8 +52,20 @@ def build_race_dataset(race_data):
             df.loc[i, 'rainfall'] = lap_weather['rainfall'].max()
             df.loc[i, 'track_temperature'] = lap_weather['track_temperature'].mean()
 
-    # Filtra apenas as voltas que não são de saída do pit stop:
-    df = df[~df['is_pit_out_lap'].fillna(False)]
+    # Identifica as voltas dos pit stops:
+    pit_laps = df_pit[['lap_number', 'driver_number']].drop_duplicates()
+
+    # Remove as voltas de entrada e saída no pit stop:
+    df = df.merge(pit_laps.assign(is_pit_in_lap=True),
+                  on=['driver_number', 'lap_number'],
+                  how='left'
+                  )
+    df['is_pit_in_lap'] = df['is_pit_in_lap'].astype('boolean').fillna(False)
+    df['is_pit_out_lap'] = df['is_pit_out_lap'].astype('boolean').fillna(False)
+
+    df = df[~df['is_pit_in_lap'] & 
+            ~df['is_pit_out_lap']
+            ].drop(columns='is_pit_in_lap')
 
     # Retorna o DataFrame apenas com as colunas que serão utilizadas
     return df[['driver_number', 'full_name', 'date_start', 'is_pit_out_lap',
@@ -83,14 +96,12 @@ def build_pit_reference_dataset(df_pit):
         return pd.DataFrame()
 
     # Cria uma referência dos pit stops, calculando a mediana da duração no
-    # pit lane, no pit stop e a quantidade de valores de cada pit stop para 
-    # cada piloto:
-    return df_pit.groupby('driver_number').agg(
-        median_lane_duration=('lane_duration', 'median'),
-        median_stop_duration=('stop_duration', 'median'),
-        pit_stop_count=('lap_number', 'count')
-    ).reset_index()
-
+    # pit lane, no pit stop e a quantidade de valores dos pit stops:
+    return pd.DataFrame([{
+        "median_lane_duration": df_pit['lane_duration'].median(),
+        "median_stop_duration": df_pit['stop_duration'].median(),
+        "pit_stop_count": df_pit['lap_number'].count()
+    }])
 
 def filter_nonstandard_laps(race_dataset, df_race_control):
     df = race_dataset.copy()
