@@ -8,8 +8,8 @@ def build_race_dataset(race_data):
     df_pit = race_data["df_pit"].copy()
 
     # Fazendo o merge do DataFrame das voltas com o dos pilotos:
-    df = df_laps.merge(df_drivers, on=['driver_number'], how='left')
 
+    df = df_laps.merge(df_drivers, on=['driver_number'], how='left')
     # Fazendo o merge com o DataFrame dos stints:
     df = df.merge(df_stints, on=['driver_number'], how='left')
 
@@ -65,7 +65,7 @@ def build_race_dataset(race_data):
 
     df = df[~df['is_pit_in_lap'] & 
             ~df['is_pit_out_lap']
-            ].drop(columns='is_pit_in_lap')
+            ].copy()
 
     # Retorna o DataFrame apenas com as colunas que serão utilizadas
     return df[['driver_number', 'full_name', 'date_start', 'is_pit_out_lap',
@@ -76,7 +76,7 @@ def build_race_dataset(race_data):
 def build_lap_reference_dataset(race_dataset):
     df = race_dataset.copy()
 
-    df = df.dropna(subset=['compound', 'tyre_age', 'lap_duration'])
+    df = df.dropna(subset=['compound', 'tyre_age', 'lap_duration', 'rainfall'])
 
     df = df[df['lap_duration'] > 0] # filtra apenas as voltas com duração maior do que 0
 
@@ -87,6 +87,9 @@ def build_lap_reference_dataset(race_dataset):
         median_lap_time=('lap_duration', 'median'),
         size=('lap_duration', 'count')
     ).reset_index()
+
+    # Filtra uma quantidade mínima de valores:
+    lap_reference = lap_reference[lap_reference['size'] >= 3]
 
     return lap_reference
 

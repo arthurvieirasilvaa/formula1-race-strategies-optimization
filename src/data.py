@@ -51,7 +51,7 @@ def get_race_session_key(year, country, location):
 
     # Verifica se o DataFrame está vazio:
     if df_race_session.empty:
-        raise ValueError("Seesão de corrida não encontrada!")
+        raise ValueError("Sessão de corrida não encontrada!")
 
     return int(df_race_session.iloc[0]['session_key'])
 

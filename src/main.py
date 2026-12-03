@@ -8,8 +8,8 @@ def run():
     
     race_data = get_race_data(session_key)
     race_dataset = build_race_dataset(race_data)
+    lap_reference_dataset = build_lap_reference_dataset(race_dataset)    
     race_dataset = filter_nonstandard_laps(race_dataset, race_data["df_race_control"])
-    lap_reference_dataset = build_lap_reference_dataset(race_dataset)
     pit_reference_dataset = build_pit_reference_dataset(race_data["df_pit"])
 
     save_files(race_data, race_dataset, lap_reference_dataset, pit_reference_dataset)
