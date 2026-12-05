@@ -51,7 +51,7 @@ def get_race_session_key(year, country, location):
 
     # Verifica se o DataFrame está vazio:
     if df_race_session.empty:
-        raise ValueError("Seesão de corrida não encontrada!")
+        raise ValueError("Sessão de corrida não encontrada!")
 
     return int(df_race_session.iloc[0]['session_key'])
 
@@ -83,7 +83,7 @@ def get_race_data(session_key):
         "df_race_control": df_race_control
     }
 
-def save_files(race_data, race_dataset, lap_reference_dataset, pit_reference_dataset):
+def save_files(race_data, race_dataset, lap_reference_dataset, df_pit_losses):
     DATA_DIR.mkdir(exist_ok=True)
 
     filenames = {
@@ -100,4 +100,4 @@ def save_files(race_data, race_dataset, lap_reference_dataset, pit_reference_dat
 
     race_dataset.to_csv(DATA_DIR / 'dados_corrida.csv', sep=';', index=False)
     lap_reference_dataset.to_csv(DATA_DIR / 'referencia_voltas_corrida.csv', sep=';', index=False)
-    pit_reference_dataset.to_csv(DATA_DIR / 'referencia_pit_stops_corrida.csv', sep=';', index=False)
+    df_pit_losses.to_csv(DATA_DIR / 'pit_stops_perda_corrida.csv', sep=';', index=False)

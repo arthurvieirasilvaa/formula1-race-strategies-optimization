@@ -7,6 +7,9 @@ def build_race_dataset(race_data):
     df_weather = race_data["df_weather"].copy()
     df_pit = race_data["df_pit"].copy()
 
+    # Filtra apenas as voltas com durações válidas:
+    df_laps = df_laps[(df_laps['lap_duration'].notna()) & (df_laps['lap_duration'] > 0)].copy()
+
     # Fazendo o merge do DataFrame das voltas com o dos pilotos:
     df = df_laps.merge(df_drivers, on=['driver_number'], how='left')
 
@@ -28,6 +31,22 @@ def build_race_dataset(race_data):
     # Verifica se há voltas associadas a mais de um stint:
     if (stint_count > 1).any():
         raise ValueError("Há voltas associadas a mais de um stint!")
+
+    original_laps = df_laps[['driver_number', 'lap_number']].drop_duplicates()
+    associated_laps = df[['driver_number', 'lap_number']].drop_duplicates()
+
+    check_laps = original_laps.merge(
+        associated_laps,
+        on=['driver_number', 'lap_number'],
+        how='left',
+        indicator=True
+    )
+
+    unmatched_laps = check_laps[check_laps['_merge'] == 'left_only']
+
+    # Verifica se todas as as voltas originais encontraram um stint:
+    if not unmatched_laps.empty:
+        raise ValueError(f'{len(unmatched_laps)} voltas não foram associadas a nenhum stint!')
 
     # Adicionando uma nova coluna com a idade dos pneus:
     df['tyre_age'] = df['tyre_age_at_start'] + df['lap_number'] - df['lap_start']
@@ -53,9 +72,8 @@ def build_race_dataset(race_data):
             df.loc[i, 'track_temperature'] = lap_weather['track_temperature'].mean()
 
     # Identifica as voltas dos pit stops:
-    pit_laps = df_pit[['lap_number', 'driver_number']].drop_duplicates()
+    pit_laps = df_pit[['lap_number', 'driver_number']].dropna().drop_duplicates()
 
-    # Remove as voltas de entrada e saída no pit stop:
     df = df.merge(pit_laps.assign(is_pit_in_lap=True),
                   on=['driver_number', 'lap_number'],
                   how='left'
@@ -63,22 +81,19 @@ def build_race_dataset(race_data):
     df['is_pit_in_lap'] = df['is_pit_in_lap'].astype('boolean').fillna(False)
     df['is_pit_out_lap'] = df['is_pit_out_lap'].astype('boolean').fillna(False)
 
-    df = df[~df['is_pit_in_lap'] & 
-            ~df['is_pit_out_lap']
-            ].drop(columns='is_pit_in_lap')
-
     # Retorna o DataFrame apenas com as colunas que serão utilizadas
-    return df[['driver_number', 'full_name', 'date_start', 'is_pit_out_lap',
-               'lap_duration', 'lap_number', 'lap_start', 'lap_end',
-               'compound', 'tyre_age_at_start', 'tyre_age', 'rainfall', 
-               'track_temperature']]
+    return df[['driver_number', 'full_name', 'date_start', 'lap_duration',
+               'lap_number', 'lap_start', 'lap_end', 'is_pit_in_lap',
+               'is_pit_out_lap', 'compound', 'tyre_age_at_start', 'tyre_age', 
+               'rainfall']]
 
 def build_lap_reference_dataset(race_dataset):
     df = race_dataset.copy()
 
-    df = df.dropna(subset=['compound', 'tyre_age', 'lap_duration'])
+    # Remove voltas relacionadas aos pit stops:
+    df = df[~df['is_pit_in_lap'] & ~df['is_pit_out_lap']]
 
-    df = df[df['lap_duration'] > 0] # filtra apenas as voltas com duração maior do que 0
+    df = df.dropna(subset=['compound', 'tyre_age', 'lap_duration'])
 
     # Cria uma referência das voltas, calculando a mediana da duração da e a
     # quantidade de valores de cada volta para cada combinação de composto de 
@@ -88,26 +103,16 @@ def build_lap_reference_dataset(race_dataset):
         size=('lap_duration', 'count')
     ).reset_index()
 
+    # Adiciona uma coluna para verificar se o size é o valor mínimo adequado:
+    lap_reference['reliable'] = lap_reference['size'] >= 3
+
     return lap_reference
-
-def build_pit_reference_dataset(df_pit):
-    #  Verifica se o DataFrame está vazio:
-    if df_pit.empty:
-        return pd.DataFrame()
-
-    # Cria uma referência dos pit stops, calculando a mediana da duração no
-    # pit lane, no pit stop e a quantidade de valores dos pit stops:
-    return pd.DataFrame([{
-        "median_lane_duration": df_pit['lane_duration'].median(),
-        "median_stop_duration": df_pit['stop_duration'].median(),
-        "pit_stop_count": df_pit['lap_number'].count()
-    }])
 
 def filter_nonstandard_laps(race_dataset, df_race_control):
     df = race_dataset.copy()
     race_control = df_race_control.copy()
 
-    #  Verifica se o DataFrame está vazio:
+    # Verifica se o DataFrame está vazio:
     if race_control.empty:
         return df
 
@@ -148,3 +153,89 @@ def filter_nonstandard_laps(race_dataset, df_race_control):
     df = df[df['affected'].isna()].drop(columns='affected')
 
     return df
+
+def estimate_normal_lap_time(lap, lap_reference_dataset):
+    # Seleciona as voltas com os mesmos compostos de pneus:
+    laps = lap_reference_dataset[lap_reference_dataset['compound'] == lap['compound']].copy()
+
+    # Mantém a mesma condição de chuva:
+    if pd.isna(lap['rainfall']):
+        laps = laps[laps['rainfall'].isna()]
+
+    else:
+        laps = laps[laps['rainfall'] == lap['rainfall']]
+
+    # Verifica se as voltas estão vazias:
+    if laps.empty:
+        return None
+
+    # Filtra o size com o valor mínimo adequado:
+    reliable_laps = laps[laps['reliable']]
+
+    # Verifica se as voltas com valor mínimo adequado do size não estão vazias:
+    if not reliable_laps.empty:
+        laps = reliable_laps
+
+    # Seleciona a idade do pneu mais adequada:
+    laps['tyre_age_difference'] = (laps['tyre_age'] - lap['tyre_age']).abs()
+    min_tyre_age_difference = laps['tyre_age_difference'].min()
+    laps = laps[laps['tyre_age_difference'] == min_tyre_age_difference]
+
+    # Se houver mais de uma volta, utiliza uma média ponderada usando size:
+    return (laps['median_lap_time'] * laps['size']).sum() / laps['size'].sum()
+
+def estimate_pit_losses(race_dataset, lap_reference_dataset, df_pit):
+    pit_losses = []
+
+    for _, pit in df_pit.iterrows():
+        # Obtém o número do piloto e o número da volta:
+        driver = pit['driver_number']
+        lap = pit['lap_number']
+
+        # Obtém a volta de entrada no pit stop:
+        pit_in_lap = race_dataset[(race_dataset['driver_number'] == driver) &
+                                  (race_dataset['lap_number'] == lap) &
+                                  (race_dataset['is_pit_in_lap'])]
+
+        # Obtém a volta de saída do pit stop:
+        pit_out_lap = race_dataset[(race_dataset['driver_number'] == driver) &
+                                    (race_dataset['lap_number'] == lap+1) &
+                                    (race_dataset['is_pit_out_lap'])]
+
+        # Ignora se as voltas estão vazias:
+        if pit_in_lap.empty or pit_out_lap.empty:
+            continue
+
+        # Transforma as linhas do DataFrame em uma Series:
+        pit_in_lap = pit_in_lap.iloc[0]
+        pit_out_lap = pit_out_lap.iloc[0]
+
+        # Estima o tempo normal das voltas:
+        expected_in_lap = estimate_normal_lap_time(pit_in_lap, lap_reference_dataset)
+        expected_out_lap = estimate_normal_lap_time(pit_out_lap, lap_reference_dataset)
+
+        # Ignora se os valores são None:
+        if expected_in_lap is None or expected_out_lap is None:
+            continue
+
+        pit_in_loss = pit_in_lap['lap_duration'] - expected_in_lap
+        pit_out_loss = pit_out_lap['lap_duration'] - expected_out_lap
+        pit_loss = pit_in_loss + pit_out_loss
+
+        pit_losses.append({
+            "driver_number": driver,
+            "lap_number": lap,
+            "pit_in_loss": pit_in_loss,
+            "pit_out_loss": pit_out_loss,
+            "pit_loss": pit_loss
+        })
+
+    df_pit_losses = pd.DataFrame(pit_losses)
+
+    # Verifica se o DataFrame está vazio:
+    if df_pit_losses.empty:
+        return df_pit_losses, None
+
+    return df_pit_losses, {"mean_pit_loss": df_pit_losses['pit_loss'].mean(), 
+                           "median_pit_loss": df_pit_losses['pit_loss'].median(), 
+                           "pit_stop_count": len(df_pit_losses)}
